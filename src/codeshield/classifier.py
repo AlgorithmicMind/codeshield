@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import keyword
 import logging
 import re
 
@@ -147,7 +148,9 @@ class TracebackClassifier:
             return None
         match = re.search(r"name '([^']+)' is not defined", diagnosis.message)
         if match:
-            return match.group(1)
+            candidate = match.group(1)
+            if candidate.isidentifier() and not keyword.iskeyword(candidate):
+                return candidate
         return None
 
     def extract_missing_module(self, diagnosis: ErrorDiagnosis) -> str | None:
@@ -156,7 +159,9 @@ class TracebackClassifier:
             return None
         match = re.search(r"No module named '([^']+)'", diagnosis.message)
         if match:
-            return match.group(1)
+            candidate = match.group(1)
+            if candidate and all(part.isidentifier() for part in candidate.split(".")):
+                return candidate
         return None
 
 

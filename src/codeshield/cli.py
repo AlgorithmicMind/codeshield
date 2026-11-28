@@ -7,7 +7,9 @@ import logging
 import sys
 from pathlib import Path
 
-from codeshield.loop import SelfHealingEngine
+from codeshield.environment import SandboxError
+from codeshield.loop import SelfHealingEngine, SelfHealingError
+from codeshield.runner import SubprocessRunnerError
 
 logger = logging.getLogger(__name__)
 
@@ -70,16 +72,24 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
 
-    if not args.file.exists():
+    if not args.file.is_file():
         logger.error("File not found: %s", args.file)
+        return 1
+
+    if args.timeout <= 0 or args.timeout > 3600:
+        logger.error("Timeout must be between 0 and 3600 seconds.")
         return 1
 
     code = _read_file(args.file)
     use_llm = not args.no_llm if args.no_llm else args.llm
 
-    engine = SelfHealingEngine(use_llm=use_llm)
-    with engine:
-        result, diagnosis = engine.run(code, timeout=args.timeout)
+    try:
+        engine = SelfHealingEngine(use_llm=use_llm)
+        with engine:
+            result, diagnosis = engine.run(code, timeout=args.timeout)
+    except (SelfHealingError, SandboxError, SubprocessRunnerError, ValueError) as exc:
+        logger.error("Execution failed: %s", exc)
+        return 1
 
     print("--- STDOUT ---")
     print(result.stdout)
@@ -91,10 +101,18 @@ def main(argv: list[str] | None = None) -> int:
         print("Execution timed out")
     if result.silent_failure_detected:
         print("Silent failure detected")
+    if result.output_truncated:
+        print("Output was truncated due to size limit")
     if diagnosis:
         print(f"Diagnosis: {diagnosis.error_type} - {diagnosis.message}")
 
-    return 0 if result.exit_code == 0 and not result.silent_failure_detected else 1
+    return (
+        0
+        if result.exit_code == 0
+        and not result.silent_failure_detected
+        and not result.timed_out
+        else 1
+    )
 
 
 if __name__ == "__main__":

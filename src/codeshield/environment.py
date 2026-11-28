@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -10,7 +11,11 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from codeshield.schemas import validate_package_specifier, validate_safe_filename
+
 logger = logging.getLogger(__name__)
+
+DEFAULT_COMMAND_TIMEOUT_SECONDS: float = 180.0
 
 
 class SandboxError(RuntimeError):
@@ -46,17 +51,22 @@ class SandboxManager:
             backend: Environment backend to use. ``"uv"`` or ``"venv"``. When ``None``,
                 ``uv`` is auto-detected and preferred.
         """
+        try:
+            safe_venv_name = validate_safe_filename(venv_name, label="venv_name")
+        except ValueError as exc:
+            raise SandboxError(str(exc)) from exc
+
         self._workspace = (
             Path(workspace)
             if workspace
             else Path(tempfile.mkdtemp(prefix="codeshield_"))
         )
-        self._venv_name = venv_name
+        self._venv_name = safe_venv_name
         self._python = python or sys.executable
         self._keep = keep
         self._backend = self._resolve_backend(backend)
         self._uv_path: Path | None = None
-        self._venv_path = self._workspace / self._venv_name
+        self._venv_path = self._resolve_within_workspace(self._venv_name)
 
     @property
     def workspace(self) -> Path:
@@ -105,7 +115,7 @@ class SandboxManager:
         Raises:
             SandboxError: if the backend fails to create the environment.
         """
-        self._workspace.mkdir(parents=True, exist_ok=True)
+        self._workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
 
         if self._backend == "uv":
             self._create_with_uv()
@@ -159,14 +169,25 @@ class SandboxManager:
         """
         if isinstance(requirements, (str, Path)):
             requirements_path = Path(requirements)
-            if not requirements_path.exists():
+            if not requirements_path.is_file():
                 raise SandboxError(f"Requirements file not found: {requirements_path}")
+
+            try:
+                lines = requirements_path.read_text(encoding="utf-8").splitlines()
+                for line in lines:
+                    stripped = line.split("#", 1)[0].strip()
+                    if stripped:
+                        validate_package_specifier(stripped)
+            except (OSError, ValueError) as exc:
+                raise SandboxError(f"Invalid requirements file: {exc}") from exc
 
             if self._backend == "uv":
                 cmd = [
                     str(self.uv_executable()),
                     "pip",
                     "install",
+                    "--python",
+                    str(self.python_executable),
                     "-r",
                     str(requirements_path),
                 ]
@@ -182,12 +203,29 @@ class SandboxManager:
         else:
             if not requirements:
                 return
-            if self._backend == "uv":
-                cmd = [str(self.uv_executable()), "pip", "install", *requirements]
-            else:
-                cmd = [str(self.python_executable), "-m", "pip", "install", *requirements]
+            try:
+                validated = [validate_package_specifier(pkg) for pkg in requirements]
+            except ValueError as exc:
+                raise SandboxError(str(exc)) from exc
 
-        logger.info("Installing requirements in sandbox: %s", cmd)
+            if self._backend == "uv":
+                cmd = [
+                    str(self.uv_executable()),
+                    "pip",
+                    "install",
+                    "--python",
+                    str(self.python_executable),
+                    *validated,
+                ]
+            else:
+                cmd = [str(self.python_executable), "-m", "pip", "install", *validated]
+
+        target_desc = (
+            "requirements file"
+            if isinstance(requirements, (str, Path))
+            else f"{len(validated)} package(s)"
+        )
+        logger.info("Installing %s in sandbox", target_desc)
         result = self._run_command(cmd, cwd=self._workspace)
         if result.returncode != 0:
             raise SandboxError(
@@ -207,9 +245,23 @@ class SandboxManager:
         Returns:
             Path of the written file.
         """
-        path = self._workspace / file_name
-        path.write_text("\n".join(packages) + "\n", encoding="utf-8")
+        try:
+            safe_name = validate_safe_filename(file_name, label="file_name")
+            validated = [validate_package_specifier(pkg) for pkg in packages]
+        except ValueError as exc:
+            raise SandboxError(str(exc)) from exc
+
+        path = self._resolve_within_workspace(safe_name)
+        path.write_text("\n".join(validated) + ("\n" if validated else ""), encoding="utf-8")
         return path
+
+    def _resolve_within_workspace(self, relative_name: str) -> Path:
+        """Resolve ``relative_name`` inside ``self._workspace`` and verify containment."""
+        workspace_root = self._workspace.resolve()
+        candidate = (self._workspace / relative_name).resolve()
+        if not candidate.is_relative_to(workspace_root):
+            raise SandboxError(f"Path escapes sandbox workspace: {relative_name!r}")
+        return self._workspace / relative_name
 
     def cleanup(self) -> None:
         """Remove the workspace unless ``keep`` was set to ``True``."""
@@ -248,16 +300,28 @@ class SandboxManager:
         self,
         cmd: list[str],
         cwd: Path,
+        timeout: float = DEFAULT_COMMAND_TIMEOUT_SECONDS,
     ) -> subprocess.CompletedProcess[str]:
         """Run a command and return a ``CompletedProcess`` with text output."""
+        env = os.environ.copy()
+        for key in ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
+            env.pop(key, None)
         try:
             return subprocess.run(
                 cmd,
                 cwd=cwd,
+                env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
                 check=False,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise SandboxError(
+                f"Command {cmd[0]!r} timed out after {timeout:.0f}s"
+            ) from exc
         except OSError as exc:
             raise SandboxError(f"Failed to spawn command {cmd[0]!r}: {exc}") from exc
 

@@ -35,7 +35,11 @@ from collections.abc import Callable
 
 from dotenv import load_dotenv
 
-from codeshield import create_code_execution_tool, validate_syntax_and_safety
+from codeshield import (
+    DEFAULT_GEMINI_MODEL,
+    create_code_execution_tool,
+    validate_syntax_and_safety,
+)
 
 try:  # ``google-genai`` ships in the optional ``llm`` extra.
     from google import genai
@@ -261,7 +265,7 @@ def run_offline_rounds() -> None:
         print("  GEMINI_API_KEY is not set, so no model is queried.")
         print("  Set it in your .env file to run the full agentic loop:")
         print("    GEMINI_API_KEY=your_key_here")
-        print("    GEMINI_MODEL=gemini-3.7-flash")
+        print(f"    GEMINI_MODEL={DEFAULT_GEMINI_MODEL}")
     else:
         print("  google-genai is not installed, so no model is queried.")
         print('  Install it with: pip install "codeshield-runtime[llm]"')
@@ -294,7 +298,7 @@ def main() -> None:
     load_dotenv()
 
     api_key = os.environ.get("GEMINI_API_KEY")
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.7-flash")
+    model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
 
     if not api_key or not GENAI_AVAILABLE:
         run_offline_rounds()

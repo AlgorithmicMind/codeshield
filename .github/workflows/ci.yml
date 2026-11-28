@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test (${{ matrix.os }} / Python ${{ matrix.python-version }})
@@ -14,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
       - name: Checkout repository
@@ -30,7 +33,7 @@ jobs:
         run: pip install -e ".[test,lint,llm]"
 
       - name: Lint and format check
-        run: ruff check src tests demo.py
+        run: ruff check src tests examples demo.py
 
       - name: Run unit tests with coverage
         run: pytest tests -v --cov=src/codeshield

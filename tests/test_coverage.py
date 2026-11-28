@@ -5,6 +5,7 @@ from __future__ import annotations
 import runpy
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -100,9 +101,10 @@ def test_environment_write_requirements_file() -> None:
         assert "tenacity" in path.read_text()
 
 
-def test_environment_cleanup_keep() -> None:
+def test_environment_cleanup_keep(tmp_path: Path) -> None:
     """SandboxManager keeps the workspace when keep=True."""
-    sandbox = SandboxManager(backend="venv", keep=True)
+    target = tmp_path / "kept_sandbox"
+    sandbox = SandboxManager(workspace=target, backend="venv", keep=True)
     with sandbox:
         workspace = sandbox.workspace
 
